@@ -22,8 +22,16 @@ from PIL import Image, ImageDraw, ImageFont
 
 import music21
 import sight_singing_generator as ssg
+import runtime_env
 
-MUSESCORE_BIN = "/Applications/MuseScore 4.app/Contents/MacOS/mscore"
+
+def _require_musescore():
+    mscore = runtime_env.get_musescore_bin()
+    if not mscore:
+        raise RuntimeError(
+            "MuseScore 4 was not found. Please install MuseScore 4 from https://musescore.org/en/download"
+        )
+    return mscore
 
 # Unicode Roman numeral figure helpers
 FIG_MAP = {
@@ -490,8 +498,8 @@ def render_score_to_cropped_png(score, out_xml_path, out_png_path):
     temp_dir = tempfile.mkdtemp(prefix="harm_render_")
     try:
         temp_png_base = os.path.join(temp_dir, "render.png")
-        cmd = [MUSESCORE_BIN, out_xml_path, "-o", temp_png_base]
-        subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        cmd = [_require_musescore(), out_xml_path, "-o", temp_png_base]
+        runtime_env.run_hidden(cmd)
 
         rendered_png = temp_png_base.replace(".png", "-1.png")
         if not os.path.exists(rendered_png):
@@ -528,23 +536,24 @@ def generate_harmonic_audio(full_score, out_mp3_path):
             shutil.copy(full_score, raw_mid)
 
         raw_mp3 = os.path.join(temp_dir, "raw.mp3")
-        cmd = [MUSESCORE_BIN, raw_mid, "-o", raw_mp3]
-        subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        cmd = [_require_musescore(), raw_mid, "-o", raw_mp3]
+        runtime_env.run_hidden(cmd)
 
         if not os.path.exists(raw_mp3) or os.path.getsize(raw_mp3) == 0:
             raise RuntimeError("MuseScore failed to export harmonic MP3")
 
-        cmd_detect = ["ffmpeg", "-i", raw_mp3, "-filter:a", "volumedetect", "-f", "null", "/dev/null"]
-        res = subprocess.run(cmd_detect, stderr=subprocess.PIPE, stdout=subprocess.PIPE)
-        output = res.stderr.decode()
+        ffmpeg_bin = runtime_env.get_ffmpeg_bin()
+        cmd_detect = [ffmpeg_bin, "-i", raw_mp3, "-filter:a", "volumedetect", "-f", "null", os.devnull]
+        res = runtime_env.run_hidden(cmd_detect)
+        output = res.stderr.decode(errors='replace')
 
         match = re.search(r"max_volume:\s+(-?\d+\.\d+)\s+dB", output)
         if match:
             max_vol = float(match.group(1))
             diff = -max_vol
             if diff > 0.1:
-                cmd_adj = ["ffmpeg", "-y", "-i", raw_mp3, "-filter:a", f"volume={diff:.1f}dB", out_mp3_path]
-                subprocess.run(cmd_adj, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                cmd_adj = [ffmpeg_bin, "-y", "-i", raw_mp3, "-filter:a", f"volume={diff:.1f}dB", out_mp3_path]
+                runtime_env.run_hidden(cmd_adj)
             else:
                 shutil.copy(raw_mp3, out_mp3_path)
         else:
@@ -578,12 +587,10 @@ def generate_harmonic_rehearsal_video(base_title, student_png, expected_png, ful
         bg_color = (15, 23, 42)
         card_bg = (255, 255, 255)
 
-        try:
-            font_title = ImageFont.truetype('/System/Library/Fonts/Helvetica.ttc', 36)
-            font_sub = ImageFont.truetype('/System/Library/Fonts/Helvetica.ttc', 24)
-            font_badge = ImageFont.truetype('/System/Library/Fonts/Helvetica.ttc', 16)
-        except IOError:
-            font_title = font_sub = font_badge = ImageFont.load_default()
+        font_title = runtime_env.load_font(36)
+        font_sub = runtime_env.load_font(24)
+        font_badge = runtime_env.load_font(16)
+        ffmpeg_bin = runtime_env.get_ffmpeg_bin()
 
         # Helper: Single-card slide (for Student Worksheet during plays & pauses)
         def make_student_slide(sub_text, sub_color, countdown_sec=None):
@@ -655,13 +662,13 @@ def generate_harmonic_rehearsal_video(base_title, student_png, expected_png, ful
             slide.save(slide_p)
 
             cmd = [
-                "ffmpeg", "-y", "-loop", "1", "-i", slide_p,
+                ffmpeg_bin, "-y", "-loop", "1", "-i", slide_p,
                 "-i", norm_mp3,
                 "-c:v", "libx264", "-c:a", "aac", "-b:v", "150k", "-r", "5",
                 "-pix_fmt", "yuv420p", "-shortest",
                 out_path
             ]
-            subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            runtime_env.run_hidden(cmd)
 
         def compile_pause_seg(seg_num, duration, out_path):
             check_cancelled()
@@ -672,14 +679,14 @@ def generate_harmonic_rehearsal_video(base_title, student_png, expected_png, ful
                 slide.save(os.path.join(frames_dir, f"frame_{duration - s + 1:03d}.png"))
 
             cmd = [
-                "ffmpeg", "-y",
+                ffmpeg_bin, "-y",
                 "-r", "1", "-f", "image2", "-i", os.path.join(frames_dir, "frame_%03d.png"),
                 "-f", "lavfi", "-i", "anullsrc=r=44100:channel_layout=stereo",
                 "-c:v", "libx264", "-c:a", "aac", "-b:v", "150k", "-r", "5",
                 "-pix_fmt", "yuv420p", "-t", str(duration),
                 out_path
             ]
-            subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            runtime_env.run_hidden(cmd)
 
         def compile_answer_seg(duration, out_path):
             check_cancelled()
@@ -688,14 +695,14 @@ def generate_harmonic_rehearsal_video(base_title, student_png, expected_png, ful
             slide.save(slide_p)
 
             cmd = [
-                "ffmpeg", "-y",
+                ffmpeg_bin, "-y",
                 "-loop", "1", "-i", slide_p,
                 "-f", "lavfi", "-i", "anullsrc=r=44100:channel_layout=stereo",
                 "-c:v", "libx264", "-c:a", "aac", "-b:v", "150k", "-r", "5",
                 "-pix_fmt", "yuv420p", "-t", str(duration),
                 out_path
             ]
-            subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            runtime_env.run_hidden(cmd)
 
         p1 = os.path.join(temp_dir, "p1.mp4")
         pause1 = os.path.join(temp_dir, "pause1.mp4")
@@ -724,14 +731,15 @@ def generate_harmonic_rehearsal_video(base_title, student_png, expected_png, ful
 
         update_progress("Stitching final Harmonic Dictation video...")
         concat_list = os.path.join(temp_dir, "concat.txt")
-        with open(concat_list, "w") as f:
+        with open(concat_list, "w", encoding="utf-8") as f:
             for seg in [p1, pause1, p2, pause2, p3, ans]:
-                f.write(f"file '{seg}'\n")
+                safe_seg = seg.replace("\\", "/")
+                f.write(f"file '{safe_seg}'\n")
 
-        cmd_concat = ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", concat_list, "-c", "copy", out_mp4_path]
-        res_concat = subprocess.run(cmd_concat, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        cmd_concat = [ffmpeg_bin, "-y", "-f", "concat", "-safe", "0", "-i", concat_list, "-c", "copy", out_mp4_path]
+        res_concat = runtime_env.run_hidden(cmd_concat)
         if res_concat.returncode != 0:
-            raise RuntimeError(f"FFmpeg harmonic video concatenation failed: {res_concat.stderr.decode()}")
+            raise RuntimeError(f"FFmpeg harmonic video concatenation failed: {res_concat.stderr.decode(errors='replace')}")
 
     finally:
         shutil.rmtree(temp_dir, ignore_errors=True)

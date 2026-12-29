@@ -2,6 +2,7 @@ import os
 import sys
 import shutil
 import tempfile
+import webbrowser
 import pygame
 
 from PyQt6.QtCore import Qt, QThread, pyqtSignal, QSize, QTimer
@@ -16,6 +17,7 @@ from PyQt6.QtGui import QPixmap, QFont, QKeySequence
 import sight_singing_generator as ssg
 import melodic_dictation_generator as mdg
 import harmonic_dictation_generator as hdg
+import runtime_env
 
 class SightSingingGeneratorWorker(QThread):
     """
@@ -291,6 +293,36 @@ class APMusicTheoryApp(QMainWindow):
 
         self.init_ui()
         self.apply_dark_theme()
+        QTimer.singleShot(300, self._check_musescore_available)
+
+    def _check_musescore_available(self):
+        if runtime_env.get_musescore_bin():
+            return
+
+        msg = QMessageBox(self)
+        msg.setIcon(QMessageBox.Icon.Warning)
+        msg.setWindowTitle("MuseScore 4 Required")
+        msg.setText("MuseScore 4 was not detected on this computer.")
+        msg.setInformativeText(
+            "This app uses MuseScore 4 (free) to engrave sheet music PNGs and render piano audio.\n\n"
+            "Click 'Download MuseScore 4' to install it, or click 'Locate MuseScore...' if it is "
+            "already installed in a custom folder."
+        )
+        download_btn = msg.addButton("Download MuseScore 4", QMessageBox.ButtonRole.AcceptRole)
+        locate_btn = msg.addButton("Locate MuseScore...", QMessageBox.ButtonRole.ActionRole)
+        msg.addButton("Continue Anyway", QMessageBox.ButtonRole.RejectRole)
+        msg.exec()
+
+        clicked = msg.clickedButton()
+        if clicked == download_btn:
+            webbrowser.open("https://musescore.org/en/download")
+        elif clicked == locate_btn:
+            file_filter = "Executables (*.exe);;All Files (*)" if sys.platform == "win32" else "All Files (*)"
+            chosen, _ = QFileDialog.getOpenFileName(
+                self, "Locate MuseScore 4 Executable", os.path.expanduser("~"), file_filter
+            )
+            if chosen:
+                runtime_env.set_musescore_bin(chosen)
 
     def check_audio_playback_status(self):
         try:

@@ -10,6 +10,7 @@ import subprocess
 import xml.etree.ElementTree as ET
 from PIL import Image, ImageOps
 import music21
+import runtime_env
 
 # Key profiles: (Key Name, fifths, comfortable tonic octave for treble clef)
 # In Bass Clef, octave is transposed by -1 (e.g. 4 -> 3)
@@ -538,12 +539,14 @@ def crop_image_whitespace(img_path, margin=20):
         print(f"Failed to crop {os.path.basename(img_path)}: {e}")
     return False
 
-def generate_and_export_exercise(day_num, mode, output_dir, mscore_path="/Applications/MuseScore 4.app/Contents/MacOS/mscore", total_days=366):
+def generate_and_export_exercise(day_num, mode, output_dir, mscore_path=None, total_days=366):
     """
     Generates a single exercise, writes .musicxml, strips metadata & page breaks,
     renders PNG via MuseScore, and crops to stave dimensions.
     Returns (xml_path, png_path, info_dict).
     """
+    if mscore_path is None:
+        mscore_path = runtime_env.get_musescore_bin()
     os.makedirs(output_dir, exist_ok=True)
     pad_len = max(3, len(str(total_days)))
     base_name = f"Day {day_num:0{pad_len}d} {mode.capitalize()}"
@@ -567,10 +570,10 @@ def generate_and_export_exercise(day_num, mode, output_dir, mscore_path="/Applic
     tree.write(xml_path)
     
     # Render PNG using MuseScore CLI
-    if os.path.exists(mscore_path):
+    if mscore_path and os.path.exists(mscore_path):
         temp_png_base = os.path.join(output_dir, f"temp_{base_name}.png")
         cmd = [mscore_path, xml_path, "-o", temp_png_base]
-        subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        runtime_env.run_hidden(cmd)
         
         # Check output variants
         rendered = temp_png_base.replace(".png", "-1.png")

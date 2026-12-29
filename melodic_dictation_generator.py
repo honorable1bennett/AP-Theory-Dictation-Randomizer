@@ -19,8 +19,16 @@ import xml.etree.ElementTree as ET
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 import sight_singing_generator as ssg
+import runtime_env
 
-MUSESCORE_BIN = "/Applications/MuseScore 4.app/Contents/MacOS/mscore"
+
+def _require_musescore():
+    mscore = runtime_env.get_musescore_bin()
+    if not mscore:
+        raise RuntimeError(
+            "MuseScore 4 was not found. Please install MuseScore 4 from https://musescore.org/en/download"
+        )
+    return mscore
 
 def generate_student_worksheet_from_xml(src_xml_path, out_xml_path, out_png_path):
     """
@@ -72,8 +80,8 @@ def generate_student_worksheet_from_xml(src_xml_path, out_xml_path, out_png_path
     temp_dir = tempfile.mkdtemp(prefix="mscore_student_")
     try:
         temp_png_base = os.path.join(temp_dir, "student_render.png")
-        cmd = [MUSESCORE_BIN, out_xml_path, "-o", temp_png_base]
-        subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        cmd = [_require_musescore(), out_xml_path, "-o", temp_png_base]
+        runtime_env.run_hidden(cmd)
 
         rendered_png = temp_png_base.replace(".png", "-1.png")
         if not os.path.exists(rendered_png):
@@ -103,23 +111,24 @@ def generate_dictation_audio(xml_path, out_mp3_path, normalize_db=0.0):
     temp_dir = tempfile.mkdtemp(prefix="audio_render_")
     try:
         raw_mp3 = os.path.join(temp_dir, "raw.mp3")
-        cmd = [MUSESCORE_BIN, xml_path, "-o", raw_mp3]
-        res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        cmd = [_require_musescore(), xml_path, "-o", raw_mp3]
+        res = runtime_env.run_hidden(cmd)
         if not os.path.exists(raw_mp3) or os.path.getsize(raw_mp3) == 0:
-            raise RuntimeError(f"MuseScore audio export failed: {res.stderr.decode()}")
+            raise RuntimeError(f"MuseScore audio export failed: {res.stderr.decode(errors='replace')}")
 
         # Detect peak audio volume
-        cmd_detect = ["ffmpeg", "-i", raw_mp3, "-filter:a", "volumedetect", "-f", "null", "/dev/null"]
-        res_detect = subprocess.run(cmd_detect, stderr=subprocess.PIPE, stdout=subprocess.PIPE)
-        output = res_detect.stderr.decode()
+        ffmpeg_bin = runtime_env.get_ffmpeg_bin()
+        cmd_detect = [ffmpeg_bin, "-i", raw_mp3, "-filter:a", "volumedetect", "-f", "null", os.devnull]
+        res_detect = runtime_env.run_hidden(cmd_detect)
+        output = res_detect.stderr.decode(errors='replace')
 
         match = re.search(r"max_volume:\s+(-?\d+\.\d+)\s+dB", output)
         if match:
             max_vol = float(match.group(1))
             diff = normalize_db - max_vol
             if diff > 0.1:
-                cmd_norm = ["ffmpeg", "-y", "-i", raw_mp3, "-filter:a", f"volume={diff:.1f}dB", out_mp3_path]
-                subprocess.run(cmd_norm, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                cmd_norm = [ffmpeg_bin, "-y", "-i", raw_mp3, "-filter:a", f"volume={diff:.1f}dB", out_mp3_path]
+                runtime_env.run_hidden(cmd_norm)
             else:
                 shutil.copy(raw_mp3, out_mp3_path)
         else:
@@ -140,11 +149,8 @@ def create_dictation_slide(title, subtitle, notation_png_path, out_slide_path, i
     img = Image.new('RGB', (W, H), color=bg_color)
     draw = ImageDraw.Draw(img)
 
-    try:
-        font_title = ImageFont.truetype('/System/Library/Fonts/Helvetica.ttc', 36)
-        font_sub = ImageFont.truetype('/System/Library/Fonts/Helvetica.ttc', 24)
-    except IOError:
-        font_title = font_sub = ImageFont.load_default()
+    font_title = runtime_env.load_font(36)
+    font_sub = runtime_env.load_font(24)
 
     draw.text((60, 42), title, fill=(248, 250, 252), font=font_title)
     sub_color = (52, 211, 153) if is_answer else (56, 189, 248)
@@ -201,11 +207,9 @@ def generate_rehearsal_video(base_title, student_png, answer_png, norm_mp3, out_
         bg_color = (15, 23, 42)
         card_bg = (255, 255, 255)
 
-        try:
-            font_title = ImageFont.truetype('/System/Library/Fonts/Helvetica.ttc', 36)
-            font_sub = ImageFont.truetype('/System/Library/Fonts/Helvetica.ttc', 24)
-        except IOError:
-            font_title = font_sub = ImageFont.load_default()
+        font_title = runtime_env.load_font(36)
+        font_sub = runtime_env.load_font(24)
+        ffmpeg_bin = runtime_env.get_ffmpeg_bin()
 
         # Cache template base slides
         def make_base_slide(notation_path):
@@ -239,13 +243,13 @@ def generate_rehearsal_video(base_title, student_png, answer_png, norm_mp3, out_
             slide.save(slide_p)
 
             cmd = [
-                "ffmpeg", "-y", "-loop", "1", "-i", slide_p,
+                ffmpeg_bin, "-y", "-loop", "1", "-i", slide_p,
                 "-i", norm_mp3,
                 "-c:v", "libx264", "-c:a", "aac", "-b:v", "150k", "-r", "5",
                 "-pix_fmt", "yuv420p", "-shortest",
                 out_path
             ]
-            subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            runtime_env.run_hidden(cmd)
 
         # 2. Pause Segment helper with countdown
         def compile_pause_seg(seg_num, duration, out_path):
@@ -261,14 +265,14 @@ def generate_rehearsal_video(base_title, student_png, answer_png, norm_mp3, out_
                 slide.save(os.path.join(frames_dir, f"frame_{frame_idx:03d}.png"))
 
             cmd = [
-                "ffmpeg", "-y",
+                ffmpeg_bin, "-y",
                 "-r", "1", "-f", "image2", "-i", os.path.join(frames_dir, "frame_%03d.png"),
                 "-f", "lavfi", "-i", "anullsrc=r=44100:channel_layout=stereo",
                 "-c:v", "libx264", "-c:a", "aac", "-b:v", "150k", "-r", "5",
                 "-pix_fmt", "yuv420p", "-t", str(duration),
                 out_path
             ]
-            subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            runtime_env.run_hidden(cmd)
 
         # 3. Answer Segment helper (120s)
         def compile_answer_seg(duration, out_path):
@@ -281,14 +285,14 @@ def generate_rehearsal_video(base_title, student_png, answer_png, norm_mp3, out_
             slide.save(slide_p)
 
             cmd = [
-                "ffmpeg", "-y",
+                ffmpeg_bin, "-y",
                 "-loop", "1", "-i", slide_p,
                 "-f", "lavfi", "-i", "anullsrc=r=44100:channel_layout=stereo",
                 "-c:v", "libx264", "-c:a", "aac", "-b:v", "150k", "-r", "5",
                 "-pix_fmt", "yuv420p", "-t", str(duration),
                 out_path
             ]
-            subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            runtime_env.run_hidden(cmd)
 
         p1 = os.path.join(temp_dir, "p1.mp4")
         pause1 = os.path.join(temp_dir, "pause1.mp4")
@@ -318,14 +322,15 @@ def generate_rehearsal_video(base_title, student_png, answer_png, norm_mp3, out_
         # Concatenate segments
         update_progress("Stitching final MP4 rehearsal video...")
         concat_list = os.path.join(temp_dir, "concat.txt")
-        with open(concat_list, "w") as f:
+        with open(concat_list, "w", encoding="utf-8") as f:
             for seg in [p1, pause1, p2, pause2, p3, ans]:
-                f.write(f"file '{seg}'\n")
+                safe_seg = seg.replace("\\", "/")
+                f.write(f"file '{safe_seg}'\n")
 
-        cmd_concat = ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", concat_list, "-c", "copy", out_mp4_path]
-        res_concat = subprocess.run(cmd_concat, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        cmd_concat = [ffmpeg_bin, "-y", "-f", "concat", "-safe", "0", "-i", concat_list, "-c", "copy", out_mp4_path]
+        res_concat = runtime_env.run_hidden(cmd_concat)
         if res_concat.returncode != 0:
-            raise RuntimeError(f"FFmpeg video concatenation failed: {res_concat.stderr.decode()}")
+            raise RuntimeError(f"FFmpeg video concatenation failed: {res_concat.stderr.decode(errors='replace')}")
 
     finally:
         shutil.rmtree(temp_dir, ignore_errors=True)
@@ -371,8 +376,8 @@ def generate_and_export_dictation(day_num, mode, output_dir, total_days=366,
     temp_dir = tempfile.mkdtemp(prefix="ans_png_")
     try:
         temp_png_base = os.path.join(temp_dir, "ans_render.png")
-        cmd = [MUSESCORE_BIN, ans_xml_path, "-o", temp_png_base]
-        subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        cmd = [_require_musescore(), ans_xml_path, "-o", temp_png_base]
+        runtime_env.run_hidden(cmd)
         rendered_png = temp_png_base.replace(".png", "-1.png")
         if not os.path.exists(rendered_png):
             if os.path.exists(temp_png_base):
